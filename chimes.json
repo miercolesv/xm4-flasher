@@ -1,0 +1,41 @@
+{
+  "_about": "Slot map for build_pack.py. Each slot (0-53) gets the named sound; files are relative to this map. Unlisted slots keep the stock pack's audio (the tones in 10-14, 19, 20, 22, 23, 25, 26, 37-42, 45, 46). Fill sounds/ once with: python3 -I build_pack.py export patched.bin chimes.json",
+  "sounds": {
+    "power_on": "sounds/power_on.mp3",
+    "power_off": "sounds/power_off.mp3",
+    "pairing": "sounds/pairing.mp3",
+    "connect": "sounds/connect.mp3",
+    "disconnect": "sounds/disconnect.mp3",
+    "device_replaced": "sounds/device_replaced.mp3",
+    "low_battery": "sounds/low_battery.mp3",
+    "noise_cancelling": "sounds/noise_cancelling.mp3",
+    "noise_control_off": "sounds/noise_control_off.mp3",
+    "transparency": "sounds/transparency.mp3",
+    "assistant": "sounds/assistant.mp3",
+    "full_charge": "sounds/full_charge.mp3",
+    "batt_high": "sounds/batt_high.mp3",
+    "batt_mid": "sounds/batt_mid.mp3",
+    "batt_low": "sounds/batt_low.mp3",
+    "opt_start": "sounds/opt_start.mp3",
+    "opt_done": "sounds/opt_done.mp3"
+  },
+  "slots": {
+    "0": "power_on",
+    "1": "power_off",
+    "2": "pairing",
+    "3": "connect", "47": "connect", "49": "connect", "53": "connect",
+    "4": "disconnect", "48": "disconnect", "50": "disconnect",
+    "51": "device_replaced", "52": "device_replaced",
+    "5": "low_battery", "34": "low_battery",
+    "6": "noise_cancelling",
+    "7": "noise_control_off", "44": "noise_control_off",
+    "8": "transparency", "43": "transparency",
+    "9": "assistant", "21": "assistant", "24": "assistant", "27": "assistant",
+    "15": "full_charge",
+    "16": "batt_high", "28": "batt_high", "29": "batt_high",
+    "17": "batt_mid", "30": "batt_mid", "31": "batt_mid",
+    "18": "batt_low", "32": "batt_low", "33": "batt_low",
+    "35": "opt_start",
+    "36": "opt_done"
+  }
+}

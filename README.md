@@ -34,8 +34,16 @@ The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands 
 
 ## Usage (Linux, BlueZ)
 
+Reinstall from a fresh clone, in one command (builds the pack, then installs it):
+
 ```bash
-pip install -r requirements.txt
+python3 -I xm4_voice_install.py --build stock/VP_swedish_UPG_03.bin chimes.json --le-address XX:XX:XX:XX:XX:XX
+```
+
+Or install a ready pack, and the read-only checks first:
+
+```bash
+pip install -r requirements.txt                                # bleak, cryptography
 python3 -I xm4_voice_install.py patched.bin --dry-run          # print the plan, no Bluetooth
 python3 -I xm4_voice_install.py --scan                         # find the headset's LE address
 python3 -I xm4_voice_install.py --le-address XX:XX:XX:XX:XX:XX --list-gatt
@@ -47,7 +55,31 @@ The headphones must be paired and connected over Bluetooth Classic on the same c
 
 Keep the iPhone's Bluetooth off during the install. Saying "power off" at the end is normal: the restart still uses the old prompts, and the new ones play from the next boot.
 
-After the restart, keep the language the pack was built for selected in the Sony app (currently Swedish).
+## Building packs
+
+`build_pack.py` puts your sounds into a stock language pack:
+
+```bash
+python3 -I build_pack.py build stock/VP_swedish_UPG_03.bin chimes.json patched.bin
+python3 -I build_pack.py info patched.bin                  # language and slot sizes
+python3 -I build_pack.py extract stock/VP_english_UPG_03.bin slots/   # every slot as MP3
+python3 -I build_pack.py export patched.bin chimes.json    # refill sounds/ from a pack
+```
+
+- `chimes.json` maps the 35 voice slots to the 17 files in `sounds/`; the other slots keep the stock tones. To change a sound, replace its file (48 kHz mono MP3, about a second: `ffmpeg -i in.wav -ar 48000 -ac 1 -b:a 64k out.mp3`) and rebuild.
+- Always build on a downloadable language's stock pack (Swedish here). The image's version field is the language ID and English (1) is the factory pack at 0x80000; English-based packs are discarded at restart, so the builder refuses them. Keep that language selected afterwards.
+- Verified: building `stock/VP_swedish_UPG_03.bin` with `chimes.json` reproduces `patched.bin` byte for byte (sha256 `4aec333b…`), the pack that works on the headphones.
+
+## Repository contents
+
+| Path | What |
+|---|---|
+| `xm4_voice_install.py` | Installer (RACE over LE + the Sony-protocol step) |
+| `build_pack.py`, `chimes.json` | Pack builder and the slot map |
+| `sounds/` | The 17 sounds in the working pack (exported from it) |
+| `stock/` | Sony's stock Swedish and English packs |
+| `patched.bin` | The working chime pack (Swedish base, 294,336 B, sha256 `4aec333b…`) |
+| `captures/` | iPhone Bluetooth captures: working chime install, English-base failure, stock French control |
 
 ## Other scripts
 
@@ -58,7 +90,7 @@ After the restart, keep the language the pack was built for selected in the Sony
 | `tools/phases.py` | Group a `race_trace.py --json` dump into command phases |
 | `tools/find_page_crc.py` | The search that found the page CRC |
 | `sony_mdr.py` | Minimal Sony-protocol (MDR) client over RFCOMM |
+| `tests/` | 41 tests: simulated headset, protocol framing, synthetic packs |
 
-Captures, packs and HAR files are git-ignored: they contain Sony audio and device data.
 
 Run the tests with `pip install pytest && python3 -m pytest`.

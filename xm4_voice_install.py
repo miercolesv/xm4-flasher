@@ -490,6 +490,9 @@ def mdr_command(payload_hex: str, reply: int, channel: int | None = None,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pack", nargs="?", help="voice pack to install (e.g. patched.bin)")
+    ap.add_argument("--build", nargs=2, metavar=("STOCK", "MAP"),
+                    help="build the pack first: STOCK language pack + slot map (e.g. "
+                         "stock/VP_swedish_UPG_03.bin chimes.json), then install it")
     ap.add_argument("--le-address", help="headset LE address (from --scan)")
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--probe", action="store_true", help="read-only: query the voice partition and stop")
@@ -509,9 +512,22 @@ def main() -> int:
             return 0
         plan = None
         if not (args.probe or args.list_gatt):
-            if not args.pack:
-                ap.error("pack file required")
-            pack = open(args.pack, "rb").read()
+            if args.build:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import build_pack
+                log(f"building on {args.build[0]} with {args.build[1]}...")
+                try:
+                    pack = build_pack.build_from_map(open(args.build[0], "rb").read(), args.build[1])
+                except (build_pack.PackError, OSError) as e:
+                    raise InstallError(f"build: {e}") from e
+                if args.pack:
+                    with open(args.pack, "wb") as f:
+                        f.write(pack)
+                    log(f"saved the built pack as {args.pack}")
+            elif args.pack:
+                pack = open(args.pack, "rb").read()
+            else:
+                ap.error("pack file (or --build STOCK MAP) required")
             plan = build_plan(pack)
             print_plan(plan, pack)
             if args.dry_run:

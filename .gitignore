@@ -1,9 +1,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-# captures, packs and anything else with Sony data stay local
-*.btsnoop
-*.log
-*.har
-*.bin
+# scratch output; stock packs, sounds, patched.bin and captures are committed on purpose
 *.jsonl
+*.har
+*.log
+built*.bin
