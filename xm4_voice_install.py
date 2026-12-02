@@ -138,6 +138,7 @@ class Step:
     rid: int
     expect_ind: bool = False
     wait_resp: bool = True
+    ok_status: frozenset = frozenset({0})   # first answer byte(s) the app got in the captures
 
 
 @dataclass
@@ -157,21 +158,21 @@ def build_plan(pack: bytes) -> Plan:
                            "have been seen installing with this sequence")
     erase = -(-len(pack) // ERASE_UNIT) * ERASE_UNIT
 
-    def cmd(name, rid, payload=b"", ind=False, head=HEAD_FOTA, rtype=T_CMD, wait=True):
-        return Step(name, race_frame(head, rtype, rid, payload), rid, ind, wait)
+    def cmd(name, rid, payload=b"", ind=False, head=HEAD_FOTA, rtype=T_CMD, wait=True, ok=(0,)):
+        return Step(name, race_frame(head, rtype, rid, payload), rid, ind, wait, frozenset(ok))
 
     p = Plan(len(pack), erase)
     p.before = [
         cmd("hello", 0x0A00, bytes.fromhex("0210e803"), head=HEAD_INIT),
         cmd("query 020d", 0x020D, b"\x00", head=HEAD_INIT),
         cmd("partition info", 0x1C00, b"\x00", head=HEAD_INIT),
-        cmd("partition info 2", 0x1C00, b"\x01", head=HEAD_INIT),
+        cmd("partition info 2", 0x1C00, b"\x01", head=HEAD_INIT, ok=(0, 2)),
         cmd("query 1c04", 0x1C04, b"", head=HEAD_INIT),
         cmd("start 1c08", 0x1C08, b"\x01\x00", ind=True),
         cmd("start 1c1c", 0x1C1C, b"\x01\x00", ind=True),
         cmd("query 020d", 0x020D, b"\x00"),
         cmd("partition info", 0x1C00, b"\x00"),
-        cmd("partition info 2", 0x1C00, b"\x01"),
+        cmd("partition info 2", 0x1C00, b"\x01", ok=(0, 2)),
         cmd(f"erase 0x{VOICE_BASE:x} +0x{erase:x}", 0x0433,
             b"\x01\x00" + struct.pack("<II", VOICE_BASE, erase), ind=True),
         cmd("step 1c0a", 0x1C0A),
@@ -272,8 +273,9 @@ class RaceLink:
         if not s.wait_resp:
             return None
         r = await self.wait_for(s.rid, T_RESP, timeout)
-        if not r.payload or r.payload[0] != 0:
-            raise InstallError(f"{s.name}: headset answered status {r.payload[:1].hex() or '-'}")
+        if not r.payload or r.payload[0] not in s.ok_status:
+            raise InstallError(f"{s.name}: headset answered status {r.payload[:1].hex() or '-'} "
+                               f"(the app got {', '.join(f'{x:02x}' for x in sorted(s.ok_status))})")
         if s.expect_ind:
             i = await self.wait_for(s.rid, T_IND, timeout)
             if not i.payload or i.payload[0] != 0:

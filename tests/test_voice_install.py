@@ -115,7 +115,9 @@ class FakeHeadset:
         for m in self.stream.feed(bytes(data)):
             self.cmds.append(m.rid)
             p = m.payload
-            if m.rid == 0x1C00:
+            if m.rid == 0x1C00 and p == b"\x01":   # second partition: 02, as in every capture
+                self._reply(m.head, 0x5B, m.rid, bytes.fromhex("02010000a5662208b76c22"))
+            elif m.rid == 0x1C00:
                 self._reply(m.head, 0x5B, m.rid, bytes.fromhex("0000010000510000f05f00"))
             elif m.rid == 0x0433:
                 self.erased = struct.unpack_from("<II", p, 2)
@@ -186,3 +188,16 @@ def test_list_gatt_sends_nothing(capsys):
     hs = FakeHeadset()
     run(None, hs, list_gatt=True)
     assert hs.cmds == [] and "race-service" in capsys.readouterr().out
+
+
+def test_unexpected_status_still_stops():
+    hs = FakeHeadset()
+    orig = hs._reply
+    def bad(head, rtype, rid, payload):
+        if rid == 0x1C08 and rtype == 0x5B:
+            payload = b"\x02"
+        orig(head, rtype, rid, payload)
+    hs._reply = bad
+    with pytest.raises(vi.InstallError, match="start 1c08"):
+        run(vi.build_plan(make_pack()), hs)
+    assert hs.erased is None
