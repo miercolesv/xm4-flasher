@@ -2,11 +2,11 @@
 
 Installs a voice-guidance pack on a Sony WH-1000XM4 (firmware 2.5.0) from a Linux computer, without the Sony app, iPhone or proxy.
 
-> Status: the command sequence is verified against captures of the Sony app, and the install flow is tested against a simulated headset. **Not yet run on real hardware.**
+> Status: the command sequence is verified against captures of the Sony app, and the install flow is tested against a simulated headset. On real hardware, `--probe` works (Linux, BlueZ): the headset reports the voice partition at 0x510000, length 0x5ff000, as in the captures. A full install has not been run yet.
 
 ## How it works
 
-The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands written to the characteristic with value handle 0x53, with answers on 0x55. The service UUID is not in the captures (the iPhone had the GATT table cached), so the installer finds the characteristics by handle; `--list-gatt` prints the table. `xm4_voice_install.py` sends the same commands in the same order. For the working Swedish install and for the earlier failed attempt, its generated commands match the app's byte for byte (1,155 and 1,168 commands).
+The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands written to the characteristic with value handle 0x53, with answers on 0x55. The iPhone had the GATT table cached, so the captures only show handles; a `--list-gatt` run on the headset (fw 2.5.0) shows them in service `dc405470-a351-4a59-97d8-2e2e3b207fbb` (write `bfd869fa-a3f2-4c2f-bcff-3eb1ec80cead`, notify `2a6b6575-faf6-418c-923f-ccd63a56d955`, CCCD 0x56). The installer still finds them by handle. `xm4_voice_install.py` sends the same commands in the same order. For the working Swedish install and for the earlier failed attempt, its generated commands match the app's byte for byte (1,155 and 1,168 commands).
 
 | Step | RACE id | Payload |
 |---|---|---|
