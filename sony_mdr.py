@@ -78,26 +78,125 @@ class FrameDecoder:
 
 
 def find_paired_xm4() -> str | None:
+    """Classic (BR/EDR) address of a paired WH-1000XM4.
+
+    The headset also has an LE identity named "LE_WH-1000XM4" with a different,
+    random address; SDP and RFCOMM only work on the Classic one, so skip it.
+    """
     if not shutil.which("bluetoothctl"):
         return None
-    out = subprocess.run(["bluetoothctl", "devices"], capture_output=True, text=True).stdout
-    for line in out.splitlines():
-        m = re.match(r"Device ([0-9A-F:]{17}) (.*)", line.strip(), re.I)
-        if m and "WH-1000XM4" in m.group(2):
-            return m.group(1)
+    for args in (["bluetoothctl", "devices", "Paired"], ["bluetoothctl", "devices"]):
+        out = subprocess.run(args, capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            m = re.match(r"Device ([0-9A-F:]{17}) (.*)", line.strip(), re.I)
+            if m and "WH-1000XM4" in m.group(2) and not m.group(2).startswith("LE_"):
+                return m.group(1)
     return None
 
 
+# ---------------------------------------------------------------- SDP (no sdptool needed)
+
+def _de_header(buf: bytes, i: int) -> tuple[int, int, int]:
+    """Data element at buf[i]: returns (type, value start, value length)."""
+    h = buf[i]
+    t, sz = h >> 3, h & 7
+    if t == 0:
+        return t, i + 1, 0
+    if sz < 5:
+        return t, i + 1, (1, 2, 4, 8, 16)[sz]
+    n = (1, 2, 4)[sz - 5]
+    return t, i + 1 + n, int.from_bytes(buf[i + 1:i + 1 + n], "big")
+
+
+def parse_de(buf: bytes, i: int = 0):
+    """Parse one SDP data element; returns (value, next index).
+    Sequences become lists, UUIDs ('uuid', int), unsigned ints int."""
+    t, start, n = _de_header(buf, i)
+    end = start + n
+    v = buf[start:end]
+    if t in (6, 7):
+        items, j = [], start
+        while j < end:
+            item, j = parse_de(buf, j)
+            items.append(item)
+        return items, end
+    if t == 1:
+        return int.from_bytes(v, "big"), end
+    if t == 3:
+        return ("uuid", int.from_bytes(v, "big")), end
+    return v, end
+
+
+def rfcomm_channel_from_attrs(attr_lists) -> int | None:
+    """Find the RFCOMM channel (UUID 0x0003) in ProtocolDescriptorList attributes."""
+    def walk(x):
+        if isinstance(x, list):
+            if len(x) >= 2 and x[0] == ("uuid", 0x0003) and isinstance(x[1], int):
+                return x[1]
+            for y in x:
+                r = walk(y)
+                if r is not None:
+                    return r
+        return None
+    return walk(attr_lists)
+
+
+def sdp_request(uuid: str, cont: bytes = b"\x00", tid: int = 1) -> bytes:
+    u = bytes.fromhex(uuid.replace("-", ""))
+    params = (b"\x35\x11\x1c" + u            # search pattern: one UUID128
+              + b"\xff\xff"                   # max attribute bytes
+              + b"\x35\x03\x09\x00\x04"       # attribute 0x0004 ProtocolDescriptorList
+              + cont)
+    return b"\x06" + struct.pack(">HH", tid, len(params)) + params
+
+
+def find_channel_sdp(address: str, uuid: str = SERVICE_UUID, sock=None) -> int:
+    """Ask the headset's SDP server directly (L2CAP PSM 1), read-only."""
+    own = sock is None
+    if own:
+        if not hasattr(socket, "BTPROTO_L2CAP"):
+            raise MdrError("no L2CAP socket support for SDP")
+        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+        sock.settimeout(10.0)
+        try:
+            sock.connect((address, 1))
+        except OSError as e:
+            sock.close()
+            raise MdrError(f"SDP connect to {address} failed: {e}") from e
+    try:
+        data, cont, tid = b"", b"\x00", 1
+        for _ in range(16):
+            sock.send(sdp_request(uuid, cont, tid))
+            r = sock.recv(4096)
+            if len(r) < 7 or r[0] != 0x07:
+                raise MdrError(f"unexpected SDP reply {r[:8].hex(' ')}")
+            n = struct.unpack(">H", r[5:7])[0]
+            data += r[7:7 + n]
+            cont = r[7 + n:]
+            if not cont or cont[0] == 0:
+                break
+            tid += 1
+        if not data:
+            raise MdrError("empty SDP answer")
+        attrs, _ = parse_de(data)
+        ch = rfcomm_channel_from_attrs(attrs)
+        if ch is None:
+            raise MdrError("Sony service not in the headset's SDP records")
+        return ch
+    finally:
+        if own:
+            sock.close()
+
+
 def find_channel(address: str) -> int:
-    if not shutil.which("sdptool"):
-        raise MdrError("sdptool not found; pass the channel explicitly")
-    out = subprocess.run(["sdptool", "search", "--bdaddr", address, SERVICE_UUID],
-                         capture_output=True, text=True).stdout
-    m = re.search(r"Channel:\s*(\d+)", out)
-    if not m:
-        raise MdrError("Sony service not found via SDP (is the headset connected? "
-                       "some BlueZ setups need bluetoothd --compat for sdptool)")
-    return int(m.group(1))
+    """RFCOMM channel of the Sony service: sdptool if it works, else direct SDP."""
+    if shutil.which("sdptool"):
+        out = subprocess.run(["sdptool", "search", "--bdaddr", address, SERVICE_UUID],
+                             capture_output=True, text=True).stdout
+        m = re.search(r"Channel:\s*(\d+)", out)
+        if m:
+            return int(m.group(1))
+    return find_channel_sdp(address)
 
 
 class Link:

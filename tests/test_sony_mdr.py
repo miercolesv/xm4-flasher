@@ -85,3 +85,73 @@ def test_no_reply_times_out():
     link.sock = s
     with pytest.raises(m.MdrError):
         link.request(m.COMMAND_2, b"\x44\x01\x02\x00", 0x45)
+
+
+# ---------------------------------------------------------------- SDP
+
+def _de_seq(*items):
+    body = b"".join(items)
+    return b"\x35" + bytes((len(body),)) + body
+
+
+def _uuid16(u):
+    return b"\x19" + u.to_bytes(2, "big")
+
+
+def _uint8(v):
+    return b"\x08" + bytes((v,))
+
+
+def _attr_list(channel):
+    # [ [0x0004, [[L2CAP], [RFCOMM, ch]]] ] as one service record
+    pdl = _de_seq(_de_seq(_uuid16(0x0100)), _de_seq(_uuid16(0x0003), _uint8(channel)))
+    record = _de_seq(b"\x09\x00\x04" + pdl)
+    return _de_seq(record)
+
+
+class FakeSdpSock:
+    def __init__(self, payload, split=None):
+        self.chunks = [payload[:split], payload[split:]] if split else [payload]
+        self.reqs = []
+
+    def send(self, d):
+        self.reqs.append(d)
+
+    def recv(self, n):
+        i = len(self.reqs) - 1
+        part = self.chunks[i]
+        cont = b"\x02\x00\x01" if i < len(self.chunks) - 1 else b"\x00"
+        return b"\x07" + d16(i + 1) + d16(2 + len(part) + len(cont)) + d16(len(part)) + part + cont
+
+
+def d16(v):
+    return v.to_bytes(2, "big")
+
+
+def test_sdp_finds_channel():
+    assert m.find_channel_sdp("x", sock=FakeSdpSock(_attr_list(9))) == 9
+
+
+def test_sdp_continuation():
+    s = FakeSdpSock(_attr_list(15), split=5)
+    assert m.find_channel_sdp("x", sock=s) == 15
+    assert s.reqs[1].endswith(b"\x02\x00\x01")       # continuation state echoed
+
+
+def test_sdp_request_layout():
+    r = m.sdp_request(m.SERVICE_UUID)
+    assert r[0] == 0x06 and r[5:8] == b"\x35\x11\x1c"
+    assert r[8:24] == bytes.fromhex(m.SERVICE_UUID.replace("-", ""))
+
+
+def test_sdp_service_missing():
+    with pytest.raises(m.MdrError):
+        m.find_channel_sdp("x", sock=FakeSdpSock(_de_seq()))
+
+
+def test_skips_le_identity(monkeypatch):
+    out = ("Device C0:11:22:33:44:66 LE_WH-1000XM4\n"
+           "Device 00:11:22:33:44:55 WH-1000XM4\n")
+    monkeypatch.setattr(m.shutil, "which", lambda x: "/usr/bin/bluetoothctl")
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": out})())
+    assert m.find_paired_xm4() == "00:11:22:33:44:55"

@@ -432,12 +432,14 @@ async def _session(args, plan, client_factory, state) -> None:
 
 # ---------------------------------------------------------------- Sony protocol (RFCOMM) step
 
-def mdr_command(payload_hex: str, reply: int, channel: int | None = None) -> bytes:
+def mdr_command(payload_hex: str, reply: int, channel: int | None = None,
+                address: str | None = None) -> bytes:
     """Send one Sony-protocol COMMAND_2 message over RFCOMM (Linux); returns the reply payload."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import sony_mdr
     try:
-        return sony_mdr.send_command2(bytes.fromhex(payload_hex), reply, channel=channel)
+        return sony_mdr.send_command2(bytes.fromhex(payload_hex), reply, address=address,
+                                      channel=channel, log=log)
     except sony_mdr.MdrError as e:
         raise InstallError(f"Sony-protocol step: {e} (or use --no-mdr)") from e
 
@@ -454,6 +456,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no Bluetooth")
     ap.add_argument("--no-mdr", action="store_true",
                     help="skip the Sony-protocol message the app sends before the transfer (44 01 02 00)")
+    ap.add_argument("--mdr-address", help="Classic (BR/EDR) address of the headset, if auto-detect picks the wrong one")
     ap.add_argument("--mdr-channel", type=int, help="RFCOMM channel of the Sony service, if SDP lookup fails")
     ap.add_argument("--debug", action="store_true", help="print every RACE frame")
     args = ap.parse_args()
@@ -473,15 +476,15 @@ def main() -> int:
                 return 0
         if not args.le_address:
             ap.error("--le-address required (find it with --scan)")
-        if plan and not args.no_mdr:
-            log("Sony protocol: 44 01 02 00 (sent by the app right before every transfer)...")
-            r = mdr_command("44010200", 0x45, args.mdr_channel)
-            log(f"  reply {r.hex(' ') if r else '-'}")
         if plan:
             ok = input("Erase the voice partition and install this pack? Type 'install': ")
             if ok.strip() != "install":
                 log("cancelled; nothing changed")
                 return 1
+        if plan and not args.no_mdr:
+            log("Sony protocol: 44 01 02 00 (sent by the app right before every transfer)...")
+            r = mdr_command("44010200", 0x45, args.mdr_channel, args.mdr_address)
+            log(f"  reply {r.hex(' ') if r else '-'}")
         asyncio.run(run_ble(args, plan))
         if plan:
             log("wait for the restart and reconnect (about 30 s), then check the prompts. "
