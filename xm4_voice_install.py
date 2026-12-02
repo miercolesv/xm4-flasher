@@ -12,13 +12,14 @@ on firmware 2.5.0) installing a voice pack that then worked. Nothing else is sen
   * Each 256-byte page carries the same CRC-8 the app sends; pages that are all
     0xFF are skipped, as the app does (erased flash is already 0xFF).
 
-Like the app, it talks to the headset's own update service over Bluetooth LE
-(GATT service 7dfc6000-7d1c-4951-86aa-8d9728f8d66c). The app does not pair or
-encrypt that link, and neither does this script.
+Like the app, it talks to the headset over Bluetooth LE, writing RACE commands
+to the characteristic with value handle 0x53 and reading answers from 0x55. The
+app does not pair or encrypt that link, and neither does this script.
 
 Steps (all optional ones are off unless asked):
     --dry-run           build the command plan from the pack, print it, no Bluetooth
-    --scan              list nearby LE devices that offer the update service
+    --scan              list nearby WH-1000XM4 LE advertisements
+    --list-gatt         connect and print the GATT table only
     --probe             connect and ask for the voice partition info only (read-only)
     (default)           full install
 
@@ -44,7 +45,6 @@ from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------- constants (from the capture)
 
-UPDATE_SERVICE = "7dfc6000-7d1c-4951-86aa-8d9728f8d66c"
 WRITE_VALUE_HANDLE = 0x53     # app writes RACE commands here (write without response)
 NOTIFY_VALUE_HANDLE = 0x55    # headset answers here (notifications)
 
@@ -289,35 +289,52 @@ def parse_partition(r: RaceMsg) -> tuple[int, int]:
     return struct.unpack_from("<II", r.payload, 3)
 
 
+def print_gatt(client) -> None:
+    for svc in client.services:
+        print(f"  service {svc.uuid}")
+        for c in svc.characteristics:
+            print(f"    char 0x{c.handle:04x} {c.uuid}  {','.join(c.properties)}")
+            for d in c.descriptors:
+                print(f"      desc 0x{d.handle:04x} {d.uuid}")
+
+
 async def find_chars(client):
-    svc = next((s for s in client.services if s.uuid.lower() == UPDATE_SERVICE), None)
-    if svc is None:
-        raise InstallError(f"update service {UPDATE_SERVICE} not found on this device")
-    log(f"service {svc.uuid}")
+    """Find the app's write (value handle 0x53) and notify (0x55) characteristics.
+
+    The capture only shows handles: the iPhone had the GATT table cached, so the
+    service UUID never went over the air. BlueZ numbers characteristics by their
+    declaration handle (value handle - 1), CoreBluetooth by value handle, so both
+    are accepted.
+    """
     w = n = None
-    for c in svc.characteristics:
-        log(f"  characteristic {c.uuid} handle 0x{c.handle:04x} {','.join(c.properties)}")
-        # BlueZ and CoreBluetooth may number from the declaration or the value handle.
-        if c.handle in (WRITE_VALUE_HANDLE, WRITE_VALUE_HANDLE - 1) and "write-without-response" in c.properties:
-            w = c
-        if c.handle in (NOTIFY_VALUE_HANDLE, NOTIFY_VALUE_HANDLE - 1) and "notify" in c.properties:
-            n = c
+    for svc in client.services:
+        for c in svc.characteristics:
+            if c.handle in (WRITE_VALUE_HANDLE, WRITE_VALUE_HANDLE - 1) and "write-without-response" in c.properties:
+                w = (svc, c)
+            if c.handle in (NOTIFY_VALUE_HANDLE, NOTIFY_VALUE_HANDLE - 1) and "notify" in c.properties:
+                n = (svc, c)
     if not (w and n):
-        raise InstallError("could not match the app's write (0x53) and notify (0x55) characteristics; "
-                           "run with --debug and send me the list above")
-    log(f"using write {w.uuid} / notify {n.uuid}")
-    return w, n
+        print_gatt(client)
+        raise InstallError("could not find the app's write (0x53) / notify (0x55) characteristics; "
+                           "the GATT table is printed above, send it to me")
+    if w[0] is not n[0]:
+        raise InstallError(f"write and notify characteristics are in different services "
+                           f"({w[0].uuid} / {n[0].uuid}); stopping")
+    log(f"service {w[0].uuid}")
+    log(f"  write  0x{w[1].handle:04x} {w[1].uuid}")
+    log(f"  notify 0x{n[1].handle:04x} {n[1].uuid}")
+    return w[1], n[1]
 
 
 async def scan() -> None:
     from bleak import BleakScanner
-    log("scanning 10 s for devices offering the update service...")
+    log("scanning 10 s for WH-1000XM4 LE advertisements...")
     found = await BleakScanner.discover(timeout=10.0, return_adv=True)
     hits = 0
     for addr, (dev, adv) in found.items():
         uuids = [u.lower() for u in adv.service_uuids]
         name = adv.local_name or dev.name or ""
-        if UPDATE_SERVICE in uuids or "1000XM4" in name:
+        if "1000XM4" in name:
             hits += 1
             print(f"  {addr}  rssi {adv.rssi}  {name or '(no name)'}  services {', '.join(uuids) or '-'}")
     if not hits:
@@ -341,10 +358,12 @@ async def run_ble(args, plan: Plan | None, client_factory=None) -> None:
 
     log(f"connecting to {args.le_address} over LE...")
     async with client_factory(args.le_address) as client:
-        log(f"connected; MTU {client.mtu_size}")
-        w, n = await find_chars(client)
         chunk = await mtu_chunk(client)
-        log(f"write size {chunk} bytes (app uses {APP_CHUNK})")
+        log(f"connected; MTU {client.mtu_size}, write size {chunk} bytes (app uses {APP_CHUNK})")
+        if args.list_gatt:
+            print_gatt(client)
+            return
+        w, n = await find_chars(client)
         link = RaceLink(client, w, n, chunk, args.debug)
         await link.start()
 
@@ -414,6 +433,7 @@ def main() -> int:
     ap.add_argument("--le-address", help="headset LE address (from --scan)")
     ap.add_argument("--scan", action="store_true")
     ap.add_argument("--probe", action="store_true", help="read-only: query the voice partition and stop")
+    ap.add_argument("--list-gatt", action="store_true", help="connect, print the GATT table, disconnect")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no Bluetooth")
     ap.add_argument("--no-mdr", action="store_true",
                     help="skip the Sony-protocol message the app sends before the transfer (44 01 02 00)")
@@ -425,7 +445,7 @@ def main() -> int:
             asyncio.run(scan())
             return 0
         plan = None
-        if not args.probe:
+        if not (args.probe or args.list_gatt):
             if not args.pack:
                 ap.error("pack file required")
             pack = open(args.pack, "rb").read()

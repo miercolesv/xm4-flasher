@@ -73,16 +73,20 @@ def test_partition_guard():
 
 class FakeChar:
     def __init__(self, uuid, handle, props):
-        self.uuid, self.handle, self.properties = uuid, handle, props
+        self.uuid, self.handle, self.properties, self.descriptors = uuid, handle, props, []
 
 
 class FakeHeadset:
     """Answers like the captured headset and records flash writes."""
 
-    def __init__(self, fail_page=None):
-        self.services = [SimpleNamespace(uuid=vi.UPDATE_SERVICE, characteristics=[
-            FakeChar("w", 0x53, ["write-without-response"]),
-            FakeChar("n", 0x55, ["notify"])])]
+    def __init__(self, fail_page=None, bluez_handles=True):
+        off = 1 if bluez_handles else 0      # BlueZ numbers chars by declaration handle
+        self.services = [
+            SimpleNamespace(uuid="5b833e05-6bc7-4802-8e9a-723ceca4bd8f", characteristics=[
+                FakeChar("other", 0x61, ["write", "notify"])]),
+            SimpleNamespace(uuid="race-service", characteristics=[
+                FakeChar("w", 0x53 - off, ["write-without-response", "write"]),
+                FakeChar("n", 0x55 - off, ["notify"])])]
         self.mtu_size = 242
         self.stream = vi.RaceStream()
         self.cb = None
@@ -133,8 +137,8 @@ class FakeHeadset:
                     self._reply(m.head, 0x5D, m.rid, b"\x00")
 
 
-def run(plan, hs, probe=False):
-    args = SimpleNamespace(le_address="AA", debug=False, probe=probe)
+def run(plan, hs, probe=False, list_gatt=False):
+    args = SimpleNamespace(le_address="AA", debug=False, probe=probe, list_gatt=list_gatt)
     asyncio.run(vi.run_ble(args, plan, client_factory=lambda a: hs))
 
 
@@ -162,3 +166,23 @@ def test_page_error_stops_before_restart():
     with pytest.raises(vi.InstallError):
         run(vi.build_plan(make_pack()), hs)
     assert not hs.restarted
+
+
+def test_value_handles_also_accepted():
+    hs = FakeHeadset(bluez_handles=False)
+    run(None, hs, probe=True)
+    assert hs.cmds == [0x1C00]
+
+
+def test_missing_chars_prints_table_and_stops(capsys):
+    hs = FakeHeadset()
+    hs.services = hs.services[:1]
+    with pytest.raises(vi.InstallError):
+        run(None, hs, probe=True)
+    assert "5b833e05" in capsys.readouterr().out and hs.cmds == []
+
+
+def test_list_gatt_sends_nothing(capsys):
+    hs = FakeHeadset()
+    run(None, hs, list_gatt=True)
+    assert hs.cmds == [] and "race-service" in capsys.readouterr().out

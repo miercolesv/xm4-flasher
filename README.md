@@ -6,7 +6,7 @@ Installs a voice-guidance pack on a Sony WH-1000XM4 (firmware 2.5.0) from a Linu
 
 ## How it works
 
-The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands on the headset's update service (`7dfc6000-7d1c-4951-86aa-8d9728f8d66c`, write handle 0x53, notify 0x55). `xm4_voice_install.py` sends the same commands in the same order. For the working Swedish install and for the earlier failed attempt, its generated commands match the app's byte for byte (1,155 and 1,168 commands).
+The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands written to the characteristic with value handle 0x53, with answers on 0x55. The service UUID is not in the captures (the iPhone had the GATT table cached), so the installer finds the characteristics by handle; `--list-gatt` prints the table. `xm4_voice_install.py` sends the same commands in the same order. For the working Swedish install and for the earlier failed attempt, its generated commands match the app's byte for byte (1,155 and 1,168 commands).
 
 | Step | RACE id | Payload |
 |---|---|---|
@@ -35,6 +35,7 @@ The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands 
 pip install -r requirements.txt
 python3 -I xm4_voice_install.py patched.bin --dry-run          # print the plan, no Bluetooth
 python3 -I xm4_voice_install.py --scan                         # find the headset's LE address
+python3 -I xm4_voice_install.py --le-address XX:XX:XX:XX:XX:XX --list-gatt
 python3 -I xm4_voice_install.py --le-address XX:XX:XX:XX:XX:XX --probe
 python3 -I xm4_voice_install.py patched.bin --le-address XX:XX:XX:XX:XX:XX
 ```
