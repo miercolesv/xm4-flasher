@@ -201,3 +201,21 @@ def test_unexpected_status_still_stops():
     with pytest.raises(vi.InstallError, match="start 1c08"):
         run(vi.build_plan(make_pack()), hs)
     assert hs.erased is None
+
+
+def test_disconnect_error_after_restart_is_expected():
+    class DropsLink(FakeHeadset):
+        async def __aexit__(self, *a):
+            raise EOFError("headset gone")
+    hs = DropsLink()
+    run(vi.build_plan(make_pack()), hs)          # must not raise
+    assert hs.restarted
+
+
+def test_disconnect_error_before_restart_still_raises():
+    class DropsLink(FakeHeadset):
+        async def __aexit__(self, *a):
+            raise EOFError("headset gone")
+    hs = DropsLink(fail_page=0x511000)
+    with pytest.raises(vi.InstallError):
+        run(vi.build_plan(make_pack()), hs)

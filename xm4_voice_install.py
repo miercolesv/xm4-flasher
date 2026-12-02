@@ -359,6 +359,19 @@ async def run_ble(args, plan: Plan | None, client_factory=None) -> None:
         client_factory = lambda addr: BleakClient(addr, timeout=20.0)
 
     log(f"connecting to {args.le_address} over LE...")
+    state = {"restart_sent": False}
+    try:
+        await _session(args, plan, client_factory, state)
+    except Exception as e:
+        if isinstance(e.__context__, InstallError) and not isinstance(e, InstallError):
+            raise e.__context__ from None    # keep the real reason, not the disconnect error
+        if not state["restart_sent"] or isinstance(e, InstallError):
+            raise
+        # The headset drops the link as it restarts, so disconnecting can fail.
+        log(f"link closed by the headset while restarting ({type(e).__name__}); this is expected")
+
+
+async def _session(args, plan, client_factory, state) -> None:
     async with client_factory(args.le_address) as client:
         chunk = await mtu_chunk(client)
         log(f"connected; MTU {client.mtu_size}, write size {chunk} bytes (app uses {APP_CHUNK})")
@@ -411,6 +424,8 @@ async def run_ble(args, plan: Plan | None, client_factory=None) -> None:
 
         for s in plan.after:
             log(f"{s.name}...")
+            if s.rid == 0x1C02:
+                state["restart_sent"] = True
             await link.step(s, timeout=20.0)
         log(f"transfer done in {time.monotonic() - t0:.0f}s; the headphones restart to apply the pack")
 
