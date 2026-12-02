@@ -51,7 +51,7 @@ NOTIFY_VALUE_HANDLE = 0x55    # headset answers here (notifications)
 VOICE_BASE = 0x510000          # voice partition start, as reported by the headset
 PAGE = 0x100
 ERASE_UNIT = 0x1000
-MAX_PACK = 0x49000             # largest pack seen installing with this sequence
+MAX_PACK = 0xDF000             # largest pack seen installing with this sequence (stock French)
 APP_CHUNK = 239                # app's ATT write size (MTU 242 - 3)
 PAGES_IN_FLIGHT = 3            # app sends 3 page frames, then waits for 3 answers
 
@@ -59,7 +59,7 @@ HEAD_INIT, HEAD_FOTA = 0x05, 0x15
 T_CMD, T_RESP, T_CMD_NORESP, T_IND = 0x5A, 0x5B, 0x5C, 0x5D
 
 # Every RACE command ID the app sent during the working install. Nothing else is sent.
-ALLOWED_IDS = {0x0A00, 0x020D, 0x1C00, 0x1C04, 0x1C08, 0x1C1C, 0x0433,
+ALLOWED_IDS = {0x0A00, 0x020D, 0x1C00, 0x1C04, 0x1C08, 0x1C1C, 0x0433, 0x0404,
                0x1C0A, 0x0430, 0x1C06, 0x0402, 0x1C01, 0x1C02}
 
 
@@ -139,6 +139,7 @@ class Step:
     expect_ind: bool = False
     wait_resp: bool = True
     ok_status: frozenset = frozenset({0})   # first answer byte(s) the app got in the captures
+    then_block_erases: bool = False         # after this step, re-erase blocks the bulk erase missed
 
 
 @dataclass
@@ -177,7 +178,8 @@ def build_plan(pack: bytes) -> Plan:
             b"\x01\x00" + struct.pack("<II", VOICE_BASE, erase), ind=True),
         cmd("step 1c0a", 0x1C0A),
         cmd("step 0430", 0x0430, b"\x01\x00\x00", ind=True),
-        cmd("state 00", 0x1C06, b"\x00\x02"),
+        Step("state 00", race_frame(HEAD_FOTA, T_CMD, 0x1C06, b"\x00\x02"), 0x1C06,
+             then_block_erases=True),
         cmd("state 01", 0x1C06, b"\x01\x02"),
         cmd("state 10", 0x1C06, b"\x10\x02"),
     ]
@@ -207,6 +209,35 @@ def check_plan(p: Plan, partition_len: int | None = None) -> None:
             raise InstallError(f"page 0x{addr:x} outside 0x{VOICE_BASE:x}..0x{end:x}")
         if struct.unpack_from("<I", f, 9)[0] != addr:
             raise InstallError("page frame address mismatch")
+
+
+def unerased_blocks(ind: bytes, erase_size: int) -> list[int]:
+    """Blocks the bulk erase (0x0433) reports as not erased.
+
+    Its indication is: status, 01 00, addr u32, size u32, bitmap length u16, then
+    one bit per 4 KB block, most significant bit first; a clear bit means the
+    block was not erased. In the French capture block 73 was clear and the app
+    erased exactly 0x559000 with 0x0404 before writing.
+    """
+    if len(ind) < 13:
+        raise InstallError(f"erase reply too short: {ind.hex(' ')}")
+    addr, size = struct.unpack_from("<II", ind, 3)
+    if (addr, size) != (VOICE_BASE, erase_size):
+        raise InstallError(f"erase reply is for 0x{addr:x}+0x{size:x}, not 0x{VOICE_BASE:x}+0x{erase_size:x}")
+    nblk = erase_size // ERASE_UNIT
+    (blen,) = struct.unpack_from("<H", ind, 11)
+    bitmap = ind[13:13 + blen]
+    if len(bitmap) * 8 < nblk:
+        raise InstallError(f"erase bitmap covers {len(bitmap) * 8} blocks, need {nblk}")
+    return [VOICE_BASE + i * ERASE_UNIT for i in range(nblk) if not (bitmap[i // 8] >> (7 - i % 8)) & 1]
+
+
+def block_erase_step(addr: int, erase_size: int) -> Step:
+    if addr % ERASE_UNIT or not (VOICE_BASE <= addr < VOICE_BASE + erase_size):
+        raise InstallError(f"refusing block erase at 0x{addr:x}: outside the voice range")
+    return Step(f"erase block 0x{addr:x}",
+                race_frame(HEAD_FOTA, T_CMD, 0x0404, b"\x01" + struct.pack("<II", ERASE_UNIT, addr)),
+                0x0404, expect_ind=True)
 
 
 def print_plan(p: Plan, pack: bytes) -> None:
@@ -391,9 +422,19 @@ async def _session(args, plan, client_factory, state) -> None:
 
         assert plan is not None
         t0 = time.monotonic()
+        missed: list[int] = []
         for s in plan.before:
             log(f"{s.name}...")
             r = await link.step(s)
+            if s.rid == 0x0433:
+                missed = unerased_blocks(r.payload, plan.erase_size)
+                log(f"  bulk erase done; {len(missed)} block(s) to erase again"
+                    + (f": {', '.join(hex(a) for a in missed)}" if missed else ""))
+            if s.then_block_erases:
+                for addr in missed:
+                    b = block_erase_step(addr, plan.erase_size)
+                    log(f"{b.name}...")
+                    await link.step(b)
             if s.rid == 0x1C00 and s.frame[6:7] == b"\x00":
                 addr, length = parse_partition(r)
                 if addr != VOICE_BASE:

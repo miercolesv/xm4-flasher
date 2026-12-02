@@ -6,17 +6,20 @@ Installs a voice-guidance pack on a Sony WH-1000XM4 (firmware 2.5.0) from a Linu
 
 ## How it works
 
-The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands written to the characteristic with value handle 0x53, with answers on 0x55. The iPhone had the GATT table cached, so the captures only show handles; a `--list-gatt` run on the headset (fw 2.5.0) shows them in service `dc405470-a351-4a59-97d8-2e2e3b207fbb` (write `bfd869fa-a3f2-4c2f-bcff-3eb1ec80cead`, notify `2a6b6575-faf6-418c-923f-ccd63a56d955`, CCCD 0x56). The installer still finds them by handle. `xm4_voice_install.py` sends the same commands in the same order. For the working Swedish install and for the earlier failed attempt, its generated commands match the app's byte for byte (1,155 and 1,168 commands).
+The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands written to the characteristic with value handle 0x53, with answers on 0x55. The iPhone had the GATT table cached, so the captures only show handles; a `--list-gatt` run on the headset (fw 2.5.0) shows them in service `dc405470-a351-4a59-97d8-2e2e3b207fbb` (write `bfd869fa-a3f2-4c2f-bcff-3eb1ec80cead`, notify `2a6b6575-faf6-418c-923f-ccd63a56d955`, CCCD 0x56). The installer still finds them by handle. `xm4_voice_install.py` sends the same commands in the same order. Its generated commands match the app's byte for byte for all three captured installs: the working Swedish chime pack (1,155 commands), the earlier failed one (1,168), and a stock French pack (3,564, including one block re-erase).
 
 | Step | RACE id | Payload |
 |---|---|---|
 | Hello, partition queries | 0x0a00, 0x020d, 0x1c00, 0x1c04 | head 0x05 |
 | Start FOTA | 0x1c08, 0x1c1c, 0x020d, 0x1c00 | head 0x15 from here |
 | Erase | 0x0433 | `01 00` + addr u32 LE (0x510000) + size u32 LE (pack size rounded up to 4 KB) |
-| Prepare | 0x1c0a, 0x0430, 0x1c06 ×3 | |
+| Prepare | 0x1c0a, 0x0430, 0x1c06 | |
+| Re-erase missed blocks | 0x0404 | `01` + len u32 (0x1000) + addr u32, one per block the erase reply's bitmap marks as not erased |
+| | 0x1c06 ×2 | |
 | Page writes | 0x0402 | `01 01` + CRC-8 + addr u32 LE + 256 data bytes; all-0xFF pages skipped; 3 in flight |
 | Finish, apply, restart | 0x1c01, 0x1c06, 0x1c02 | |
 
+- Erase reply (0x0433 indication): status, `01 00`, addr, size, bitmap length u16, then one bit per 4 KB block, most significant bit first; a clear bit means not erased. In the French capture block 73 (0x559000) was clear and the app erased it with 0x0404 before writing.
 - Page CRC: CRC-8, poly 0x31, init 0, input not reflected, output bit-reversed, over the 256 data bytes. Checked against all 5,829 pages in three captures.
 - The app concatenates 3 page frames (269 bytes each) and sends them as 239-byte ATT writes (MTU 242).
 - The language is set by the pack itself, not by a command. But the Sony-protocol message `44 01 02 00` (COMMAND_2, over Classic RFCOMM) **must** be sent before the transfer: without it the headset accepts every page, then discards the pack at restart and stays on English (tested). The app also sends `44 01 02 01` after reconnecting; that one is not needed.
@@ -24,8 +27,8 @@ The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands 
 
 ## Safety limits
 
-- Only the 13 RACE command IDs the app used are allowed. No flash reads, RAM access or other debug commands.
-- Erase and writes must fall inside the voice partition the headset reports (0x510000). Packs over 0x49000 bytes (the largest seen installing with this exact sequence) are refused.
+- Only the 14 RACE command IDs the app used are allowed. No flash reads, RAM access or other debug commands.
+- Erase and writes must fall inside the voice partition the headset reports (0x510000). Packs over 0xdf000 bytes (the stock French pack, the largest seen installing with this sequence) are refused. Block re-erases must be 4 KB aligned and inside the erased range.
 - Any non-zero status stops the install before the apply/restart step. Running it again starts with a fresh erase.
 - `--probe` sends a single read-only partition query.
 

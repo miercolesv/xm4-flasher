@@ -59,6 +59,7 @@ def test_plan_skips_ff_pages_and_pads():
 def test_refuses_big_pack_and_unknown_ids():
     with pytest.raises(vi.InstallError):
         vi.build_plan(b"\x00" * (vi.MAX_PACK + 1))
+    vi.build_plan(b"\x00" * vi.MAX_PACK)            # stock-size packs are fine
     with pytest.raises(vi.InstallError):
         vi.race_frame(0x05, 0x5A, 0x0403, b"")      # not in the app's sequence
 
@@ -79,7 +80,7 @@ class FakeChar:
 class FakeHeadset:
     """Answers like the captured headset and records flash writes."""
 
-    def __init__(self, fail_page=None, bluez_handles=True):
+    def __init__(self, fail_page=None, bluez_handles=True, missed_blocks=()):
         off = 1 if bluez_handles else 0      # BlueZ numbers chars by declaration handle
         self.services = [
             SimpleNamespace(uuid="5b833e05-6bc7-4802-8e9a-723ceca4bd8f", characteristics=[
@@ -95,6 +96,9 @@ class FakeHeadset:
         self.restarted = False
         self.fail_page = fail_page
         self.cmds = []
+        self.missed = set(missed_blocks)   # blocks the bulk erase leaves unerased
+        self.erased_blocks = set()
+        self.block_erases = []
 
     async def __aenter__(self):
         return self
@@ -121,13 +125,31 @@ class FakeHeadset:
                 self._reply(m.head, 0x5B, m.rid, bytes.fromhex("0000010000510000f05f00"))
             elif m.rid == 0x0433:
                 self.erased = struct.unpack_from("<II", p, 2)
+                base, size = self.erased
+                nblk = size // 0x1000
+                bitmap = bytearray(b"\xff" * ((nblk + 7) // 8))
+                for i in range(nblk):
+                    a = base + i * 0x1000
+                    if a in self.missed:
+                        bitmap[i // 8] &= ~(0x80 >> (i % 8))
+                    else:
+                        self.erased_blocks.add(a)
+                self._reply(m.head, 0x5B, m.rid, b"\x00")
+                self._reply(m.head, 0x5D, m.rid, b"\x00" + p[:2] + p[2:10]
+                            + struct.pack("<H", len(bitmap)) + bytes(bitmap))
+            elif m.rid == 0x0404:
+                ln, a = struct.unpack_from("<II", p, 1)
+                assert ln == 0x1000 and a % 0x1000 == 0
+                self.block_erases.append(a)
+                self.erased_blocks.add(a)
                 self._reply(m.head, 0x5B, m.rid, b"\x00")
                 self._reply(m.head, 0x5D, m.rid, b"\x00" + p)
             elif m.rid == 0x0402:
                 addr = struct.unpack_from("<I", p, 3)[0]
                 data_ = p[7:]
                 assert vi.page_crc(data_) == p[2]
-                status = 1 if addr == self.fail_page else 0
+                block = addr - addr % 0x1000
+                status = 1 if addr == self.fail_page or block not in self.erased_blocks else 0
                 self.flash[addr] = data_
                 self._reply(m.head, 0x5B, m.rid, bytes((status,)) + b"\x01\x01" + p[3:7])
             elif m.rid == 0x1C02:
@@ -247,3 +269,31 @@ def test_mdr_command_end_to_end(monkeypatch):
     assert r == bytes.fromhex("45010200")
     assert sent[0] == ("open", "00:11:22:33:44:55", 9) and sent[-1] == "close"
     assert (m.COMMAND_2, "44010200") in sent
+
+
+def test_missed_blocks_are_erased_again_before_writing():
+    pack = make_pack()
+    hs = FakeHeadset(missed_blocks={0x512000})
+    run(vi.build_plan(pack), hs)
+    assert hs.block_erases == [0x512000]
+    order = hs.cmds
+    assert order.index(0x0404) < order.index(0x0402)      # before any page write
+    image = bytearray(b"\xff" * hs.erased[1])
+    for a, d in hs.flash.items():
+        image[a - 0x510000:a - 0x510000 + 256] = d
+    assert bytes(image[:len(pack)]) == pack
+
+
+def test_unerased_blocks_parser():
+    # the French capture's erase reply: block 73 (0x559000) clear
+    ind = bytes.fromhex("0001000000510000f00d001c00" + "ff" * 9 + "bf" + "ff" * 18)
+    assert vi.unerased_blocks(ind, 0xDF000) == [0x559000]
+    with pytest.raises(vi.InstallError):
+        vi.unerased_blocks(ind, 0x48000)                  # reply for a different range
+
+
+def test_block_erase_guard():
+    with pytest.raises(vi.InstallError):
+        vi.block_erase_step(0x500000, 0x48000)
+    with pytest.raises(vi.InstallError):
+        vi.block_erase_step(0x510800, 0x48000)            # not 4 KB aligned
