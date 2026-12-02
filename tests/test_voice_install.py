@@ -1,0 +1,164 @@
+"""Tests for research/scripts/xm4_voice_install.py against a simulated headset."""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import random
+import struct
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("xm4_voice_install", ROOT / "xm4_voice_install.py")
+vi = importlib.util.module_from_spec(spec)
+sys.modules["xm4_voice_install"] = vi
+spec.loader.exec_module(vi)
+
+
+def make_pack(n=0x3000 + 0x40, seed=1) -> bytes:
+    rnd = random.Random(seed)
+    b = bytearray(rnd.randbytes(n))
+    b[0x200:0x1000] = b"\xff" * (0x1000 - 0x200)    # all-0xFF pages, like the real header
+    return bytes(b)
+
+
+# ---------------------------------------------------------------- plan
+
+def test_crc_matches_bitwise_definition():
+    # The table version must equal a plain bitwise CRC-8 (poly 0x31, init 0,
+    # input not reflected, output bit-reversed). That definition was checked
+    # against all 5,829 pages in three captures; the page data itself is Sony
+    # audio, so it is not stored here.
+    def bitwise(data):
+        c = 0
+        for b in data:
+            c ^= b
+            for _ in range(8):
+                c = ((c << 1) ^ 0x31) & 0xFF if c & 0x80 else (c << 1) & 0xFF
+        return int(f"{c:08b}"[::-1], 2)
+    rnd = random.Random(7)
+    for _ in range(50):
+        d = rnd.randbytes(256)
+        assert vi.page_crc(d) == bitwise(d)
+    assert vi.page_crc(b"\x00" * 256) == 0
+
+
+def test_plan_skips_ff_pages_and_pads():
+    pack = make_pack()
+    p = vi.build_plan(pack)
+    addrs = [a for a, _ in p.pages]
+    assert 0x510200 not in addrs and 0x510100 in addrs
+    assert p.erase_size == 0x4000
+    last = p.pages[-1][1]
+    assert last[-(256 - 0x40):] == b"\xff" * (256 - 0x40)
+
+
+def test_refuses_big_pack_and_unknown_ids():
+    with pytest.raises(vi.InstallError):
+        vi.build_plan(b"\x00" * (vi.MAX_PACK + 1))
+    with pytest.raises(vi.InstallError):
+        vi.race_frame(0x05, 0x5A, 0x0403, b"")      # not in the app's sequence
+
+
+def test_partition_guard():
+    p = vi.build_plan(make_pack())
+    with pytest.raises(vi.InstallError):
+        vi.check_plan(p, partition_len=0x1000)
+
+
+# ---------------------------------------------------------------- simulated headset
+
+class FakeChar:
+    def __init__(self, uuid, handle, props):
+        self.uuid, self.handle, self.properties = uuid, handle, props
+
+
+class FakeHeadset:
+    """Answers like the captured headset and records flash writes."""
+
+    def __init__(self, fail_page=None):
+        self.services = [SimpleNamespace(uuid=vi.UPDATE_SERVICE, characteristics=[
+            FakeChar("w", 0x53, ["write-without-response"]),
+            FakeChar("n", 0x55, ["notify"])])]
+        self.mtu_size = 242
+        self.stream = vi.RaceStream()
+        self.cb = None
+        self.flash = {}
+        self.erased = None
+        self.restarted = False
+        self.fail_page = fail_page
+        self.cmds = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def start_notify(self, char, cb):
+        self.cb = cb
+
+    def _reply(self, head, rtype, rid, payload):
+        frame = bytes((head, rtype)) + struct.pack("<HH", 2 + len(payload), rid) + payload
+        for i in range(0, len(frame), 20):    # deliver in odd chunks
+            asyncio.get_running_loop().call_soon(self.cb, None, bytearray(frame[i:i + 20]))
+
+    async def write_gatt_char(self, char, data, response=False):
+        assert len(data) <= 239 and not response
+        for m in self.stream.feed(bytes(data)):
+            self.cmds.append(m.rid)
+            p = m.payload
+            if m.rid == 0x1C00:
+                self._reply(m.head, 0x5B, m.rid, bytes.fromhex("0000010000510000f05f00"))
+            elif m.rid == 0x0433:
+                self.erased = struct.unpack_from("<II", p, 2)
+                self._reply(m.head, 0x5B, m.rid, b"\x00")
+                self._reply(m.head, 0x5D, m.rid, b"\x00" + p)
+            elif m.rid == 0x0402:
+                addr = struct.unpack_from("<I", p, 3)[0]
+                data_ = p[7:]
+                assert vi.page_crc(data_) == p[2]
+                status = 1 if addr == self.fail_page else 0
+                self.flash[addr] = data_
+                self._reply(m.head, 0x5B, m.rid, bytes((status,)) + b"\x01\x01" + p[3:7])
+            elif m.rid == 0x1C02:
+                self.restarted = True
+                self._reply(m.head, 0x5B, m.rid, b"\x00")
+            else:
+                self._reply(m.head, 0x5B, m.rid, b"\x00")
+                if m.rid in (0x1C08, 0x1C1C, 0x0430, 0x1C01):
+                    self._reply(m.head, 0x5D, m.rid, b"\x00")
+
+
+def run(plan, hs, probe=False):
+    args = SimpleNamespace(le_address="AA", debug=False, probe=probe)
+    asyncio.run(vi.run_ble(args, plan, client_factory=lambda a: hs))
+
+
+def test_full_install_writes_exact_image():
+    pack = make_pack()
+    hs = FakeHeadset()
+    run(vi.build_plan(pack), hs)
+    assert hs.erased == (0x510000, 0x4000)
+    image = bytearray(b"\xff" * hs.erased[1])
+    for a, d in hs.flash.items():
+        image[a - 0x510000:a - 0x510000 + 256] = d
+    assert bytes(image[:len(pack)]) == pack
+    assert hs.restarted
+    assert set(hs.cmds) <= vi.ALLOWED_IDS
+
+
+def test_probe_changes_nothing():
+    hs = FakeHeadset()
+    run(None, hs, probe=True)
+    assert hs.cmds == [0x1C00] and not hs.flash and hs.erased is None
+
+
+def test_page_error_stops_before_restart():
+    hs = FakeHeadset(fail_page=0x511000)
+    with pytest.raises(vi.InstallError):
+        run(vi.build_plan(make_pack()), hs)
+    assert not hs.restarted

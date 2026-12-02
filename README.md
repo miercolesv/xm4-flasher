@@ -1,0 +1,58 @@
+# xm4-flasher
+
+Installs a voice-guidance pack on a Sony WH-1000XM4 (firmware 2.5.0) from a Linux computer, without the Sony app, iPhone or proxy.
+
+> Status: the command sequence is verified against captures of the Sony app, and the install flow is tested against a simulated headset. **Not yet run on real hardware.**
+
+## How it works
+
+The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands on the headset's update service (`7dfc6000-7d1c-4951-86aa-8d9728f8d66c`, write handle 0x53, notify 0x55). `xm4_voice_install.py` sends the same commands in the same order. For the working Swedish install and for the earlier failed attempt, its generated commands match the app's byte for byte (1,155 and 1,168 commands).
+
+| Step | RACE id | Payload |
+|---|---|---|
+| Hello, partition queries | 0x0a00, 0x020d, 0x1c00, 0x1c04 | head 0x05 |
+| Start FOTA | 0x1c08, 0x1c1c, 0x020d, 0x1c00 | head 0x15 from here |
+| Erase | 0x0433 | `01 00` + addr u32 LE (0x510000) + size u32 LE (pack size rounded up to 4 KB) |
+| Prepare | 0x1c0a, 0x0430, 0x1c06 ×3 | |
+| Page writes | 0x0402 | `01 01` + CRC-8 + addr u32 LE + 256 data bytes; all-0xFF pages skipped; 3 in flight |
+| Finish, apply, restart | 0x1c01, 0x1c06, 0x1c02 | |
+
+- Page CRC: CRC-8, poly 0x31, init 0, input not reflected, output bit-reversed, over the 256 data bytes. Checked against all 5,829 pages in three captures.
+- The app concatenates 3 page frames (269 bytes each) and sends them as 239-byte ATT writes (MTU 242).
+- The language is set by the pack itself, not by a command. The only Sony-protocol message the app sends around the transfer is `44 01 02 00` (COMMAND_2) before it and `44 01 02 01` after reconnecting.
+- The app does not pair or encrypt the LE link it uses for this.
+
+## Safety limits
+
+- Only the 13 RACE command IDs the app used are allowed. No flash reads, RAM access or other debug commands.
+- Erase and writes must fall inside the voice partition the headset reports (0x510000). Packs over 0x49000 bytes (the largest seen installing with this exact sequence) are refused.
+- Any non-zero status stops the install before the apply/restart step. Running it again starts with a fresh erase.
+- `--probe` sends a single read-only partition query.
+
+## Usage (Linux, BlueZ)
+
+```bash
+pip install -r requirements.txt
+python3 -I xm4_voice_install.py patched.bin --dry-run          # print the plan, no Bluetooth
+python3 -I xm4_voice_install.py --scan                         # find the headset's LE address
+python3 -I xm4_voice_install.py --le-address XX:XX:XX:XX:XX:XX --probe
+python3 -I xm4_voice_install.py patched.bin --le-address XX:XX:XX:XX:XX:XX
+```
+
+The headphones must already be paired over Bluetooth Classic for the Sony-protocol step (`sony_mdr.py`, RFCOMM). On macOS, or to skip that step, add `--no-mdr`. Add `--debug` to print every RACE frame.
+
+After the restart, keep the language the pack was built for selected in the Sony app (currently Swedish).
+
+## Other scripts
+
+| File | Purpose |
+|---|---|
+| `race_trace.py` | Summarise RACE traffic in a BTSnoop capture (PacketLogger, Android, btmon); `--compare` two captures; refuses captures damaged by a text conversion |
+| `tools/rebuild_pack.py` | Rebuild the exact pack an install wrote, from a capture |
+| `tools/phases.py` | Group a `race_trace.py --json` dump into command phases |
+| `tools/find_page_crc.py` | The search that found the page CRC |
+| `sony_mdr.py` | Minimal Sony-protocol (MDR) client over RFCOMM |
+
+Captures, packs and HAR files are git-ignored: they contain Sony audio and device data.
+
+Run the tests with `pip install pytest && python3 -m pytest`.
