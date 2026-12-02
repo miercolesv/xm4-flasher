@@ -252,12 +252,17 @@ class Link:
 
 
 def send_command2(payload: bytes, reply_code: int, address: str | None = None,
-                  channel: int | None = None) -> bytes:
+                  channel: int | None = None, log=print, link_factory=None) -> bytes:
     """Connect, do the app's init exchange (00 00 -> 01), send one COMMAND_2 message."""
     address = address or find_paired_xm4()
     if not address:
-        raise MdrError("no paired WH-1000XM4 found (bluetoothctl devices)")
-    link = Link(address, channel)
+        raise MdrError("no paired WH-1000XM4 found over Classic (bluetoothctl devices Paired); "
+                       "pair it, or pass --mdr-address")
+    if channel is None:
+        log(f"  looking up the Sony service channel on {address}...")
+        channel = find_channel(address)
+    log(f"  RFCOMM {address} channel {channel}")
+    link = (link_factory or Link)(address, channel)
     try:
         link.request(COMMAND_1, b"\x00\x00", 0x01)
         r = link.request(COMMAND_2, payload, reply_code)

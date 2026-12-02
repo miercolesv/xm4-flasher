@@ -219,3 +219,31 @@ def test_disconnect_error_before_restart_still_raises():
     hs = DropsLink(fail_page=0x511000)
     with pytest.raises(vi.InstallError):
         run(vi.build_plan(make_pack()), hs)
+
+
+def test_mdr_command_end_to_end(monkeypatch):
+    """The installer's Sony-protocol call path, with a fake RFCOMM link."""
+    sys.path.insert(0, str(ROOT))
+    import sony_mdr as m
+    sent = []
+
+    class FakeLink:
+        def __init__(self, address, channel):
+            sent.append(("open", address, channel))
+
+        def request(self, mtype, payload, reply):
+            sent.append((mtype, payload.hex()))
+            return m.Message(mtype, 0, b"\x01\x00\x70\x00" if payload == b"\x00\x00"
+                             else b"\x45" + payload[1:])
+
+        def close(self):
+            sent.append("close")
+
+    monkeypatch.setattr(m, "find_paired_xm4", lambda: "00:11:22:33:44:55")
+    monkeypatch.setattr(m, "find_channel", lambda a: 9)
+    real = m.send_command2
+    monkeypatch.setattr(m, "send_command2", lambda *a, **k: real(*a, link_factory=FakeLink, **k))
+    r = vi.mdr_command("44010200", 0x45)
+    assert r == bytes.fromhex("45010200")
+    assert sent[0] == ("open", "00:11:22:33:44:55", 9) and sent[-1] == "close"
+    assert (m.COMMAND_2, "44010200") in sent
