@@ -415,12 +415,12 @@ async def run_ble(args, plan: Plan | None, client_factory=None) -> None:
 
 # ---------------------------------------------------------------- Sony protocol (RFCOMM) step
 
-def mdr_command(payload_hex: str, reply: int) -> bytes:
+def mdr_command(payload_hex: str, reply: int, channel: int | None = None) -> bytes:
     """Send one Sony-protocol COMMAND_2 message over RFCOMM (Linux); returns the reply payload."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import sony_mdr
     try:
-        return sony_mdr.send_command2(bytes.fromhex(payload_hex), reply)
+        return sony_mdr.send_command2(bytes.fromhex(payload_hex), reply, channel=channel)
     except sony_mdr.MdrError as e:
         raise InstallError(f"Sony-protocol step: {e} (or use --no-mdr)") from e
 
@@ -437,6 +437,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no Bluetooth")
     ap.add_argument("--no-mdr", action="store_true",
                     help="skip the Sony-protocol message the app sends before the transfer (44 01 02 00)")
+    ap.add_argument("--mdr-channel", type=int, help="RFCOMM channel of the Sony service, if SDP lookup fails")
     ap.add_argument("--debug", action="store_true", help="print every RACE frame")
     args = ap.parse_args()
 
@@ -457,7 +458,7 @@ def main() -> int:
             ap.error("--le-address required (find it with --scan)")
         if plan and not args.no_mdr:
             log("Sony protocol: 44 01 02 00 (sent by the app right before every transfer)...")
-            r = mdr_command("44010200", 0x45)
+            r = mdr_command("44010200", 0x45, args.mdr_channel)
             log(f"  reply {r.hex(' ') if r else '-'}")
         if plan:
             ok = input("Erase the voice partition and install this pack? Type 'install': ")

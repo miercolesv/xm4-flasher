@@ -152,12 +152,13 @@ class Link:
         raise MdrError(f"no {'reply' if acked else 'ACK'} to {payload.hex(' ')}")
 
 
-def send_command2(payload: bytes, reply_code: int, address: str | None = None) -> bytes:
+def send_command2(payload: bytes, reply_code: int, address: str | None = None,
+                  channel: int | None = None) -> bytes:
     """Connect, do the app's init exchange (00 00 -> 01), send one COMMAND_2 message."""
     address = address or find_paired_xm4()
     if not address:
         raise MdrError("no paired WH-1000XM4 found (bluetoothctl devices)")
-    link = Link(address)
+    link = Link(address, channel)
     try:
         link.request(COMMAND_1, b"\x00\x00", 0x01)
         r = link.request(COMMAND_2, payload, reply_code)
