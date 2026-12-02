@@ -2,7 +2,7 @@
 
 Installs a voice-guidance pack on a Sony WH-1000XM4 (firmware 2.5.0) from a Linux computer, without the Sony app, iPhone or proxy.
 
-> Status: the command sequence is verified against captures of the Sony app, and the install flow is tested against a simulated headset. On real hardware, `--probe` works (Linux, BlueZ): the headset reports the voice partition at 0x510000, length 0x5ff000, as in the captures. A full install has not been run yet.
+> Status: **works on real hardware.** On 2 Dec 2026 it installed the Swedish-slot chime pack on a WH-1000XM4 (fw 2.5.0) from Debian (BlueZ, bleak), in about 95 s, and the headphones came back with the chimes.
 
 ## How it works
 
@@ -19,7 +19,7 @@ The Sony app installs voice packs over Bluetooth LE, using Airoha RACE commands 
 
 - Page CRC: CRC-8, poly 0x31, init 0, input not reflected, output bit-reversed, over the 256 data bytes. Checked against all 5,829 pages in three captures.
 - The app concatenates 3 page frames (269 bytes each) and sends them as 239-byte ATT writes (MTU 242).
-- The language is set by the pack itself, not by a command. The only Sony-protocol message the app sends around the transfer is `44 01 02 00` (COMMAND_2) before it and `44 01 02 01` after reconnecting.
+- The language is set by the pack itself, not by a command. But the Sony-protocol message `44 01 02 00` (COMMAND_2, over Classic RFCOMM) **must** be sent before the transfer: without it the headset accepts every page, then discards the pack at restart and stays on English (tested). The app also sends `44 01 02 01` after reconnecting; that one is not needed.
 - The app does not pair or encrypt the LE link it uses for this.
 
 ## Safety limits
@@ -40,7 +40,9 @@ python3 -I xm4_voice_install.py --le-address XX:XX:XX:XX:XX:XX --probe
 python3 -I xm4_voice_install.py patched.bin --le-address XX:XX:XX:XX:XX:XX
 ```
 
-The headphones must already be paired over Bluetooth Classic for the Sony-protocol step (`sony_mdr.py`, RFCOMM). On macOS, or to skip that step, add `--no-mdr`. Add `--debug` to print every RACE frame.
+The headphones must be paired and connected over Bluetooth Classic on the same computer: the Sony-protocol step (`sony_mdr.py`) finds the Classic address (not the `LE_WH-1000XM4` identity), looks up the RFCOMM channel over SDP, and sends `44 01 02 00`. `--no-mdr` skips it, but then the pack is rejected at restart. Add `--debug` to print every RACE frame.
+
+Keep the iPhone's Bluetooth off during the install. Saying "power off" at the end is normal: the restart still uses the old prompts, and the new ones play from the next boot.
 
 After the restart, keep the language the pack was built for selected in the Sony app (currently Swedish).
 

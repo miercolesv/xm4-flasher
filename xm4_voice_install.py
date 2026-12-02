@@ -455,7 +455,8 @@ def main() -> int:
     ap.add_argument("--list-gatt", action="store_true", help="connect, print the GATT table, disconnect")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; no Bluetooth")
     ap.add_argument("--no-mdr", action="store_true",
-                    help="skip the Sony-protocol message the app sends before the transfer (44 01 02 00)")
+                    help="skip the Sony-protocol message 44 01 02 00 (not recommended: without it "
+                         "the headset discards the pack at restart)")
     ap.add_argument("--mdr-address", help="Classic (BR/EDR) address of the headset, if auto-detect picks the wrong one")
     ap.add_argument("--mdr-channel", type=int, help="RFCOMM channel of the Sony service, if SDP lookup fails")
     ap.add_argument("--debug", action="store_true", help="print every RACE frame")
@@ -481,6 +482,8 @@ def main() -> int:
             if ok.strip() != "install":
                 log("cancelled; nothing changed")
                 return 1
+        if plan and args.no_mdr:
+            log("WARNING: --no-mdr: in testing, the headset discarded the pack at restart without 44 01 02 00")
         if plan and not args.no_mdr:
             log("Sony protocol: 44 01 02 00 (sent by the app right before every transfer)...")
             r = mdr_command("44010200", 0x45, args.mdr_channel, args.mdr_address)
