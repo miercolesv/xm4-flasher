@@ -1,6 +1,6 @@
 # xm4-flasher
 
-Installs a voice-guidance pack on a Sony WH-1000XM4 (firmware 2.5.0) from a Linux computer, without the Sony app, iPhone or proxy.
+Builds a voice-guidance pack with your own sounds and installs it on a Sony WH-1000XM4 (firmware 2.5.0) from a Linux computer, without the Sony app, iPhone or proxy.
 
 > Status: **works on real hardware.** On 2 Dec 2026 it installed the Swedish-slot chime pack on a WH-1000XM4 (fw 2.5.0) from Debian (BlueZ, bleak), in about 95 s, and the headphones came back with the chimes.
 
